@@ -11,19 +11,26 @@ from . import services
 from .config import MAX_HOUR_RANGE
 from .database import connect, init_db, write_transaction
 from .schemas import (
+    BackgroundDayOut,
+    BackgroundHourOut,
+    BackgroundSwitchIn,
+    BackgroundSwitchOut,
     CalibrationIn,
     CalibrationOut,
     HourlyRangeOut,
     HourlyResultOut,
     MessageOut,
+    PointHourSnapshotOut,
     ReadingIn,
     ReadingOut,
 )
 from .time_utils import (
     SECONDS_PER_HOUR,
     TimeFormatError,
+    format_epoch_second,
     format_hour_start,
     parse_hour_param,
+    parse_utc_date,
 )
 
 @asynccontextmanager
@@ -56,6 +63,9 @@ def _service_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     if isinstance(exc, services.ConflictError):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    if isinstance(exc, services.RetryError):
+        # 已提交的数据不受影响；本次核算未纳入期间变更，可安全重试。
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, (services.ValidationError, TimeFormatError)):
         return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     raise exc
@@ -69,6 +79,49 @@ def _hour_out(result: dict) -> HourlyResultOut:
         covered_seconds=result["covered_seconds"],
         primary_seconds=result["primary_seconds"],
         backup_seconds=result["backup_seconds"],
+    )
+
+
+def _snapshot_out(snapshot: dict) -> PointHourSnapshotOut:
+    return PointHourSnapshotOut(
+        leq_db=snapshot["leq_db"],
+        covered_seconds=snapshot["covered_seconds"],
+        primary_seconds=snapshot["primary_seconds"],
+        backup_seconds=snapshot["backup_seconds"],
+    )
+
+
+def _background_hour_out(result: dict) -> BackgroundHourOut:
+    construction = result["construction"]
+    background = result["background"]
+    return BackgroundHourOut(
+        hour=format_hour_start(result["hour_start"]),
+        construction=_snapshot_out(
+            construction
+            if construction is not None
+            else {
+                "leq_db": None,
+                "covered_seconds": 0,
+                "primary_seconds": 0,
+                "backup_seconds": 0,
+            }
+        ),
+        background=_snapshot_out(
+            background
+            if background is not None
+            else {
+                "leq_db": None,
+                "covered_seconds": 0,
+                "primary_seconds": 0,
+                "backup_seconds": 0,
+            }
+        ),
+        common_covered_seconds=result["common_covered_seconds"],
+        construction_common_leq_db=result["construction_common_leq_db"],
+        background_common_leq_db=result["background_common_leq_db"],
+        estimated=result["estimated"],
+        leq_db=result["leq_db"],
+        reason=result["reason"],
     )
 
 
@@ -244,4 +297,76 @@ def get_hour_range(
         start_hour=format_hour_start(start),
         end_hour=format_hour_start(end),
         hours=[_hour_out(r) for r in rows],
+    )
+
+
+# --------------------------------------------------------------------------- #
+# 背景点扣除
+# --------------------------------------------------------------------------- #
+@app.put(
+    "/points/{construction_point}/background",
+    response_model=BackgroundSwitchOut,
+    tags=["背景点扣除"],
+    responses={
+        400: {"model": MessageOut, "description": "日期 / 测点不合法"},
+        409: {"model": MessageOut, "description": "核算期间有变更未纳入，请重试"},
+        503: {"model": MessageOut, "description": "写锁等待超时，可安全重试"},
+    },
+)
+def put_background_point(
+    construction_point: str,
+    payload: BackgroundSwitchIn,
+    day: str = Query(..., description="UTC 日期 YYYY-MM-DD"),
+    conn=Depends(get_conn),
+) -> BackgroundSwitchOut:
+    try:
+        day_start = parse_utc_date(day)
+        result = services.switch_background_point(
+            conn, construction_point, day_start, payload.background_point
+        )
+    except (services.ServiceError, TimeFormatError) as exc:
+        raise _service_error(exc)
+    except OperationalError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"数据库暂时不可写，请重试: {exc}",
+        )
+    return BackgroundSwitchOut(
+        construction_point=result["construction_point"],
+        day=format_epoch_second(result["day"]),
+        background_point=result["background_point"],
+        previous_background_point=result["previous_background_point"],
+        switched=result["switched"],
+    )
+
+
+@app.get(
+    "/points/{construction_point}/background",
+    response_model=BackgroundDayOut,
+    tags=["背景点扣除"],
+    responses={
+        400: {"model": MessageOut, "description": "日期不合法"},
+        404: {"model": MessageOut, "description": "该日期尚未绑定背景点"},
+    },
+)
+def get_background_day(
+    construction_point: str,
+    day: str = Query(..., description="UTC 日期 YYYY-MM-DD"),
+    conn=Depends(get_conn),
+) -> BackgroundDayOut:
+    try:
+        day_start = parse_utc_date(day)
+    except TimeFormatError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    result = services.get_background_day(conn, construction_point, day_start)
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"施工测点 {construction_point} 在 {day} 尚未绑定背景点",
+        )
+    return BackgroundDayOut(
+        construction_point=result["construction_point"],
+        day=format_epoch_second(result["day"]),
+        background_point=result["background_point"],
+        hours=[_background_hour_out(h) for h in result["hours"]],
     )

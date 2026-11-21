@@ -61,6 +61,57 @@ CREATE TABLE IF NOT EXISTS hourly_results (
     updated_at      INTEGER NOT NULL,
     PRIMARY KEY (point, hour_start)
 );
+
+-- 每个测点的数据版本号：任何原始读数 / 校准变更都会递增。
+-- 背景点切换在事务外完成全天核算，提交前用它确认核算期间没有漏掉已提交的变更。
+CREATE TABLE IF NOT EXISTS point_revisions (
+    point       TEXT PRIMARY KEY,
+    revision    INTEGER NOT NULL
+);
+
+-- 施工测点 + UTC 日期 与背景测点的绑定关系。
+-- 更换背景点时旧绑定置为 active = 0 保留历史，查询始终读取 active = 1 的绑定。
+CREATE TABLE IF NOT EXISTS background_bindings (
+    id                  INTEGER PRIMARY KEY,
+    construction_point  TEXT NOT NULL,
+    day_start           INTEGER NOT NULL,
+    background_point    TEXT NOT NULL,
+    active              INTEGER NOT NULL DEFAULT 1,
+    created_at          INTEGER NOT NULL
+);
+
+-- 同一施工测点同一天最多只有一个生效绑定。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_background_binding_active
+    ON background_bindings(construction_point, day_start) WHERE active = 1;
+
+CREATE INDEX IF NOT EXISTS idx_background_binding_points
+    ON background_bindings(construction_point, background_point, active);
+
+-- 按日保存的背景点逐小时结果。
+-- 同时保存两点的单测点小时结果快照、共同覆盖秒数与扣除背景后的估算值，
+-- 使查询无需在读取时重新扫描原始读数。
+CREATE TABLE IF NOT EXISTS background_hourly_results (
+    construction_point             TEXT NOT NULL,
+    day_start                      INTEGER NOT NULL,
+    background_point               TEXT NOT NULL,
+    hour_start                     INTEGER NOT NULL,
+    construction_leq_db            REAL,
+    construction_covered_seconds   INTEGER NOT NULL,
+    construction_primary_seconds   INTEGER NOT NULL,
+    construction_backup_seconds    INTEGER NOT NULL,
+    background_leq_db              REAL,
+    background_covered_seconds     INTEGER NOT NULL,
+    background_primary_seconds     INTEGER NOT NULL,
+    background_backup_seconds      INTEGER NOT NULL,
+    construction_common_leq_db     REAL,
+    background_common_leq_db       REAL,
+    common_covered_seconds         INTEGER NOT NULL,
+    leq_db                         REAL,
+    estimated                      INTEGER NOT NULL,
+    reason                         TEXT,
+    updated_at                     INTEGER NOT NULL,
+    PRIMARY KEY (construction_point, day_start, background_point, hour_start)
+);
 """
 
 

@@ -5,9 +5,10 @@
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 SECONDS_PER_HOUR = 3600
+SECONDS_PER_DAY = 24 * SECONDS_PER_HOUR
 
 
 class TimeFormatError(ValueError):
@@ -73,3 +74,20 @@ def hours_touching(start_ts: int, end_ts: int) -> range:
     last_hour = (last_covered // SECONDS_PER_HOUR) * SECONDS_PER_HOUR
     count = (last_hour - first) // SECONDS_PER_HOUR + 1
     return range(first, first + count * SECONDS_PER_HOUR, SECONDS_PER_HOUR)
+
+
+def parse_utc_date(value: str) -> int:
+    """解析 ``YYYY-MM-DD`` 形式的 UTC 日期，返回当日 00:00:00Z 的纪元秒。"""
+    text = value.strip()
+    try:
+        parsed = date.fromisoformat(text)
+    except ValueError as exc:
+        raise TimeFormatError(f"日期必须为 YYYY-MM-DD: {value!r}") from exc
+    return int(
+        datetime(parsed.year, parsed.month, parsed.day, tzinfo=timezone.utc).timestamp()
+    )
+
+
+def day_hours(day_start: int) -> range:
+    """UTC 日期起点对应的 24 个整点小时，左闭右开。"""
+    return range(day_start, day_start + SECONDS_PER_DAY, SECONDS_PER_HOUR)

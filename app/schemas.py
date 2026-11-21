@@ -80,5 +80,51 @@ class HourlyRangeOut(BaseModel):
     hours: list[HourlyResultOut]
 
 
+class BackgroundSwitchIn(BaseModel):
+    """切换施工测点某 UTC 日期的背景点。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    background_point: Annotated[
+        str, Field(min_length=1, max_length=128, description="作为背景点的测点编号")
+    ]
+
+
+class PointHourSnapshotOut(BaseModel):
+    """背景核算中某一测点在该小时的单测点结果。"""
+
+    leq_db: float | None
+    covered_seconds: int
+    primary_seconds: int
+    backup_seconds: int
+
+
+class BackgroundHourOut(BaseModel):
+    hour: str
+    construction: PointHourSnapshotOut
+    background: PointHourSnapshotOut
+    common_covered_seconds: int
+    construction_common_leq_db: float | None
+    background_common_leq_db: float | None
+    estimated: bool
+    leq_db: float | None
+    reason: str | None
+
+
+class BackgroundDayOut(BaseModel):
+    construction_point: str
+    day: str
+    background_point: str
+    hours: list[BackgroundHourOut]
+
+
+class BackgroundSwitchOut(BaseModel):
+    construction_point: str
+    day: str
+    background_point: str
+    previous_background_point: str | None
+    switched: bool
+
+
 class MessageOut(BaseModel):
     detail: str
